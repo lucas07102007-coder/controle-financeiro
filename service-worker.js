@@ -1,9 +1,18 @@
-const CACHE_NAME = "controle-financeiro-v3";
+// ========================================
+// VERSÃO DO APLICATIVO
+// Troque este número a cada atualização
+// (v4 → v5 → v6 ...)
+// ========================================
 
+const VERSAO = "v4";
+
+const CACHE_NAME = "controle-financeiro-" + VERSAO;
+
+// Arquivos guardados para o app funcionar sem internet
 const ARQUIVOS_CACHE = [
     "./",
-    "./inicio.html",
     "./index.html",
+    "./painel.html",
     "./manifest.json",
     "./css/inicio.css",
     "./css/style.css",
@@ -12,98 +21,131 @@ const ARQUIVOS_CACHE = [
     "./icons/icon-512.png"
 ];
 
+
 // ========================================
-// INSTALAÇÃO DO SERVICE WORKER
+// INSTALAÇÃO
+// Guarda os arquivos no cache.
+// Se algum arquivo não existir, os outros
+// continuam sendo guardados normalmente.
 // ========================================
 
 self.addEventListener("install", (event) => {
+
     event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then((cache) => {
-                return cache.addAll(ARQUIVOS_CACHE);
-            })
+        caches.open(CACHE_NAME).then((cache) => {
+
+            return Promise.all(
+                ARQUIVOS_CACHE.map((url) => {
+
+                    return fetch(new Request(url, { cache: "reload" }))
+                        .then((resposta) => {
+                            if (resposta.ok) {
+                                return cache.put(url, resposta);
+                            }
+                        })
+                        .catch(() => {
+                            // Ignora arquivo que não foi encontrado
+                        });
+
+                })
+            );
+
+        })
     );
 
+    // Ativa a nova versão sem esperar
     self.skipWaiting();
 });
 
 
 // ========================================
 // ATIVAÇÃO
-// Remove caches antigos
+// Apaga os caches de versões antigas.
+// (Isso NÃO mexe no localStorage.)
 // ========================================
 
 self.addEventListener("activate", (event) => {
+
     event.waitUntil(
-        caches.keys().then((nomesCaches) => {
+        caches.keys().then((nomes) => {
+
             return Promise.all(
-                nomesCaches.map((cache) => {
-                    if (cache !== CACHE_NAME) {
-                        return caches.delete(cache);
+                nomes.map((nome) => {
+
+                    if (
+                        nome.startsWith("controle-financeiro-") &&
+                        nome !== CACHE_NAME
+                    ) {
+                        return caches.delete(nome);
                     }
+
                 })
             );
+
         })
     );
 
+    // Assume o controle das janelas abertas
     self.clients.claim();
 });
 
 
 // ========================================
-// INTERCEPTAÇÃO DAS REQUISIÇÕES
+// BUSCA DE ARQUIVOS
+// Estratégia: REDE PRIMEIRO.
+// 1) Tenta buscar a versão mais nova na internet
+// 2) Se não conseguir (offline), usa o cache
 // ========================================
 
 self.addEventListener("fetch", (event) => {
 
-    // Trabalha apenas com requisições GET
-    if (event.request.method !== "GET") {
+    const requisicao = event.request;
+
+    // Só trata requisições GET
+    if (requisicao.method !== "GET") {
+        return;
+    }
+
+    // Só trata arquivos do próprio site
+    // (o Chart.js da internet segue o caminho normal)
+    const url = new URL(requisicao.url);
+
+    if (url.origin !== self.location.origin) {
         return;
     }
 
     event.respondWith(
-        caches.match(event.request)
-            .then((respostaCache) => {
 
-                // Se o arquivo estiver no cache,
-                // retorna o arquivo salvo
-                if (respostaCache) {
-                    return respostaCache;
+        fetch(requisicao, { cache: "no-cache" })
+
+            .then((respostaRede) => {
+
+                // Guarda uma cópia atualizada no cache
+                if (respostaRede && respostaRede.status === 200) {
+
+                    const copia = respostaRede.clone();
+
+                    caches.open(CACHE_NAME).then((cache) => {
+                        cache.put(requisicao, copia);
+                    });
                 }
 
-                // Caso contrário, busca na internet
-                return fetch(event.request)
-                    .then((respostaRede) => {
+                return respostaRede;
+            })
 
-                        // Não salva respostas inválidas
-                        if (
-                            !respostaRede ||
-                            respostaRede.status !== 200 ||
-                            respostaRede.type === "error"
-                        ) {
-                            return respostaRede;
+            .catch(() => {
+
+                // Sem internet: usa o que está guardado
+                return caches.match(requisicao, { ignoreSearch: true })
+                    .then((respostaCache) => {
+
+                        if (respostaCache) {
+                            return respostaCache;
                         }
 
-                        // Faz uma cópia da resposta
-                        const respostaParaCache = respostaRede.clone();
-
-                        // Salva no cache
-                        caches.open(CACHE_NAME)
-                            .then((cache) => {
-                                cache.put(
-                                    event.request,
-                                    respostaParaCache
-                                );
-                            });
-
-                        return respostaRede;
-                    })
-                    .catch(() => {
-
-                        // Se estiver offline e for uma página,
-                        // tenta abrir a tela inicial
-                        if (event.request.mode === "navigate") {
-                            return caches.match("./inicio.html");
+                        // Se for uma página, abre a tela inicial
+                        if (requisicao.mode === "navigate") {
+                            return caches.match("./index.html");
                         }
 
                     });
